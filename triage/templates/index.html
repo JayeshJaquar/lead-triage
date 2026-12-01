@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <!-- Pico CSS: classless styling, loaded from a CDN (no build step). Version pinned. -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css">
+  <!-- HTMX: lets HTML elements make requests and swap in the response. Version pinned. -->
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+</head>
+<body>
+  <main class="container">
+    <h1>{{ title }}</h1>
+    <p>Lead intake &amp; triage pipeline.</p>
+
+    <!-- Clicking calls GET /api/health and puts the reply inside #health-result. -->
+    <button hx-get="/api/health" hx-target="#health-result">Check API health</button>
+    <pre id="health-result"></pre>
+  </main>
+</body>
+</html>
