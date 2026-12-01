@@ -126,7 +126,9 @@ def test_finished_duplicate_returns_200_with_header(fake_pipeline: dict[str, Any
     response = client.post("/api/ingest", json={"raw_text": "Hi from Rohan"})
     assert response.status_code == 200
     assert response.headers["x-duplicate"] == "true"
-    assert list(response.json()) == SPEC_TOP_KEYS
+    data = response.json()
+    assert list(data) == SPEC_TOP_KEYS + ["duplicate"]  # spec shape + the flag
+    assert data["duplicate"] is True
 
 
 def test_duplicate_still_processing_returns_202(fake_pipeline: dict[str, Any]) -> None:

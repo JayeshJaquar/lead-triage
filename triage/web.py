@@ -6,22 +6,34 @@ Jinja2 escapes everything by default, so lead text can never inject HTML or scri
 """
 
 import asyncio
+import csv
+import io
 import json
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from triage.db import get_engine
 from triage.models import Lead, LeadEvent, LeadStatus, WebhookDelivery
+from triage.pipeline.batch import (
+    MAX_FILE_BYTES,
+    BatchNotFound,
+    CSVRejected,
+    create_batch,
+    load_progress,
+    parse_csv,
+    progress_json,
+    run_tick,
+)
 from triage.pipeline.deliver import (
     InvalidWebhookURL,
     deliver_lead,
@@ -96,6 +108,15 @@ templates.env.globals["status_labels"] = {
     "NEEDS_REVIEW": "Needs Review",
     "APPROVED": "Approved",
     "REJECTED": "Rejected",
+}
+# Batch row status -> which badge colour to reuse (green / blue / yellow / red).
+templates.env.globals["row_badge"] = {
+    "DONE": "APPROVED",
+    "DUPLICATE": "RECEIVED",
+    "PENDING": "RECEIVED",
+    "PROCESSING": "NEEDS_REVIEW",
+    "INVALID": "REJECTED",
+    "FAILED": "REJECTED",
 }
 
 
@@ -297,6 +318,182 @@ def _delivery_message(result: str) -> str:
     if result == "sent":
         return "Webhook attempt recorded below."
     return DELIVERY_MESSAGES.get(result) or "Webhook not sent."
+
+
+# --- Export -----------------------------------------------------------------------------------------
+
+EXPORT_COLUMNS = [
+    "lead_id", "created_at", "status", "source", "external_id",
+    "contact_name", "email", "company_name", "company_domain", "intent", "urgency", "budget",
+    "summary", "confidence_score", "missing_fields",
+    "domain_valid", "is_free_email", "website_live", "website_status_code", "website_title", "enrichment_errors",
+    "routing_reason", "raw_text",
+]
+EXTRACTED_COLUMNS = EXPORT_COLUMNS[5:15]
+ENRICHMENT_COLUMNS = EXPORT_COLUMNS[15:21]
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_cell(value: Any) -> str:
+    """Turn a value into CSV text that spreadsheets can't run as a formula.
+
+    Lead text comes from strangers. In Excel/Sheets a cell starting with = + - @ is a
+    formula (e.g. =HYPERLINK(...)), so such cells get a leading ' to stay plain text.
+    """
+    if value is None:
+        text = ""
+    elif isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, (list, dict)):
+        text = json.dumps(value, ensure_ascii=False)
+    elif isinstance(value, datetime):
+        text = value.isoformat()
+    else:
+        text = str(value)
+    return "'" + text if text.startswith(FORMULA_STARTS) else text
+
+
+def _export_row(lead: Lead) -> list[str]:
+    extracted = lead.extracted or {}
+    enrichment = lead.enrichment or {}
+    values: list[Any] = [lead.id, lead.created_at, lead.status, lead.source, lead.external_id]
+    values += [extracted.get(name) for name in EXTRACTED_COLUMNS]
+    values += [enrichment.get(name) for name in ENRICHMENT_COLUMNS]
+    values += [lead.routing_reason, lead.raw_text]
+    return [safe_cell(value) for value in values]
+
+
+def export_lines(status: str) -> Iterator[str]:
+    """Yield the CSV one line at a time, reading leads from the database in chunks of 200."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+
+    def take() -> str:
+        text = buffer.getvalue()
+        buffer.seek(0)
+        buffer.truncate(0)
+        return text
+
+    yield "﻿"  # BOM: makes Excel open the file as UTF-8 (names with accents, Hindi, ...)
+    writer.writerow(EXPORT_COLUMNS)
+    yield take()
+    with _session() as session:
+        # The SAME query as the table, but WITHOUT the 100-row limit: the full filtered set.
+        for lead in session.scalars(leads_query(status).execution_options(yield_per=200)):
+            writer.writerow(_export_row(lead))
+            yield take()
+
+
+@router.get("/api/leads/export")
+def export_leads(status: str = "ALL") -> StreamingResponse:
+    if status not in {key for key, _ in STATUS_TABS}:
+        status = "ALL"
+    filename = f"leads-{status.lower()}-{datetime.now(UTC):%Y-%m-%d}.csv"
+    return StreamingResponse(
+        export_lines(status),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# --- Bulk CSV ---------------------------------------------------------------------------------------
+
+
+def _read_upload(file: UploadFile) -> bytes:
+    """Read at most 1 MB + 1 byte, so an oversized file is never fully loaded."""
+    return file.file.read(MAX_FILE_BYTES + 1)
+
+
+def _progress_response(request: Request, batch_id: uuid.UUID, *, refresh_table: bool = False) -> HTMLResponse:
+    with _session() as session:
+        try:
+            progress = load_progress(session, batch_id)
+        except BatchNotFound:
+            return templates.TemplateResponse(
+                request, "partials/message.html", {"error": "Batch not found."}, status_code=404
+            )
+    response = templates.TemplateResponse(request, "partials/batch_progress.html", {"progress": progress})
+    if refresh_table:
+        response.headers["HX-Trigger"] = "leads-changed"
+    return response
+
+
+@router.post("/ui/batches", response_class=HTMLResponse)
+def upload_batch_ui(request: Request, file: Annotated[UploadFile | None, File()] = None) -> HTMLResponse:
+    if file is None or not file.filename:
+        return _batch_error(request, "Choose a .csv file first.")
+    try:
+        parsed = parse_csv(file.filename, file.content_type, _read_upload(file))
+    except CSVRejected as exc:
+        return _batch_error(request, f"File rejected: {exc}")
+    with _session() as session:
+        batch = create_batch(session, parsed)
+    return _progress_response(request, batch.id)
+
+
+def _batch_error(request: Request, error: str) -> HTMLResponse:
+    response = _message(request, error=error)
+    response.headers["HX-Retarget"] = "#batch-message"
+    response.headers["HX-Reswap"] = "innerHTML"
+    return response
+
+
+@router.post("/api/batches")
+def upload_batch_api(file: Annotated[UploadFile | None, File()] = None) -> JSONResponse:
+    """JSON version for scripts: curl -F "file=@leads.csv" .../api/batches"""
+    if file is None or not file.filename:
+        return JSONResponse({"error": "send the CSV as a multipart field named 'file'"}, status_code=400)
+    try:
+        parsed = parse_csv(file.filename, file.content_type, _read_upload(file))
+    except CSVRejected as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    with _session() as session:
+        batch = create_batch(session, parsed)
+    invalid = sum(1 for row in parsed.rows if row.error)
+    return JSONResponse(
+        {
+            "batch_id": str(batch.id),
+            "total_rows": batch.total_rows,
+            "invalid_rows": invalid,
+            "ignored_columns": parsed.ignored_columns,
+            "tick_url": f"/api/batches/{batch.id}/tick",
+            "status_url": f"/api/batches/{batch.id}",
+        },
+        status_code=201,
+    )
+
+
+@router.post("/api/batches/{batch_id}/tick", response_class=HTMLResponse)
+def tick_batch(request: Request, batch_id: uuid.UUID) -> HTMLResponse:
+    """Process one slice of the batch and return the updated progress panel."""
+    try:
+        claimed = run_tick(batch_id)
+    except BatchNotFound:
+        return templates.TemplateResponse(
+            request, "partials/message.html", {"error": "Batch not found."}, status_code=404
+        )
+    return _progress_response(request, batch_id, refresh_table=claimed > 0)
+
+
+@router.get("/api/batches/{batch_id}")
+def batch_status(batch_id: uuid.UUID) -> JSONResponse:
+    with _session() as session:
+        try:
+            progress = load_progress(session, batch_id)
+        except BatchNotFound:
+            return JSONResponse({"error": "batch not found"}, status_code=404)
+    return JSONResponse(progress_json(progress))
+
+
+@router.get("/ui/batches/{batch_id}", response_class=HTMLResponse)
+def batch_progress_ui(request: Request, batch_id: uuid.UUID) -> HTMLResponse:
+    return _progress_response(request, batch_id)
+
+
+@router.get("/batches/{batch_id}", response_class=HTMLResponse)
+def batch_page(request: Request, batch_id: uuid.UUID) -> HTMLResponse:
+    """A bookmarkable page for one batch: reopening it resumes the ticks (resumable)."""
+    return templates.TemplateResponse(request, "batch.html", {"title": "Batch", "batch_id": batch_id})
 
 
 # --- Settings -------------------------------------------------------------------------------------

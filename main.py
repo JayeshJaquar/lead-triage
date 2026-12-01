@@ -59,4 +59,7 @@ async def ingest(request: Request) -> JSONResponse:
         return JSONResponse(
             build_processing_response(outcome.lead), status_code=202, headers=duplicate_header
         )
-    return JSONResponse(build_ingest_response(outcome.lead), status_code=200, headers=duplicate_header)
+    # Duplicate: the original lead's result, plus "duplicate": true so clients can tell.
+    # New leads (201) keep the exact spec shape without this key.
+    body = {**build_ingest_response(outcome.lead), "duplicate": True}
+    return JSONResponse(body, status_code=200, headers=duplicate_header)

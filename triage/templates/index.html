@@ -48,6 +48,28 @@
   </article>
 </div>
 
+<!-- Bulk CSV upload: rows are stored first, then processed a few at a time ("ticks") -->
+<article>
+  <header><strong>Bulk CSV upload</strong></header>
+  <form id="batch-form" onsubmit="return false">
+    <p class="muted"><small>
+      Columns: <code>source</code>, <code>raw_text</code>, optional <code>external_id</code>.
+      Max 100 rows, 1 MB, UTF-8. Bad rows are marked and skipped; the rest are processed a few at a time.
+    </small></p>
+    <div role="group">
+      <input type="file" name="file" accept=".csv,text/csv" aria-label="CSV file">
+      <button type="submit"
+              hx-post="/ui/batches"
+              hx-encoding="multipart/form-data"
+              hx-target="#batch-progress"
+              hx-disabled-elt="this"
+              hx-on::before-request="document.getElementById('batch-message').innerHTML = ''">Upload</button>
+    </div>
+    <div id="batch-message" aria-live="polite"></div>
+  </form>
+  <div id="batch-progress" aria-live="polite"></div>
+</article>
+
 <!-- 3. Leads table with filter tabs (loads itself) -->
 <section>
   <h2>Leads</h2>

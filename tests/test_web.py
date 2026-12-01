@@ -97,14 +97,55 @@ def test_home_page_has_form_presets_and_loaders_without_db(monkeypatch: pytest.M
 
 def test_every_action_button_disables_itself_while_running(fake_db: FakeSession) -> None:
     pages = [
-        client.get("/").text,  # intake Submit
+        client.get("/").text,  # intake Submit + CSV Upload
         render_detail(make_lead("NEEDS_REVIEW")),  # Approve + Reject
         render_detail(make_lead("AUTO_QUALIFIED"), [delivery(1, False)]),  # Retry
         client.get("/ui/settings/webhook").text,  # Save
     ]
     action_tags = [tag for page in pages for tag in tags_with("hx-post", page)]
-    assert len(action_tags) == 5
+    assert len(action_tags) == 6
     assert all('hx-disabled-elt="this"' in tag for tag in action_tags)
+
+
+# --- Bulk CSV ----------------------------------------------------------------------------------------
+
+
+def progress(finished: bool) -> Any:
+    from triage.models import Batch, BatchRow
+    from triage.pipeline.batch import BatchProgress
+
+    batch = Batch(id=uuid.uuid4(), filename="leads.csv", total_rows=2, status="DONE" if finished else "PROCESSING")
+    rows = [
+        BatchRow(row_number=2, status="DONE", lead_id=uuid.uuid4()),
+        BatchRow(row_number=3, status="DONE" if finished else "PENDING", error=None),
+    ]
+    return BatchProgress(batch, rows, {"DONE": 2 if finished else 1, "PENDING": 0 if finished else 1})
+
+
+def test_progress_polls_while_unfinished_and_stops_when_done() -> None:
+    template = web.templates.get_template("partials/batch_progress.html")
+    running = template.render(progress=progress(False))
+    done = template.render(progress=progress(True))
+    assert 'hx-trigger="load delay:2s"' in running and "/tick" in running
+    assert "hx-trigger" not in done.split("<table>")[0]  # no more polling
+    assert "1 / 2 rows finished" in running and "2 / 2 rows finished" in done
+
+
+def test_rejected_csv_shows_error_under_the_upload_form(fake_db: FakeSession) -> None:
+    response = client.post("/ui/batches", files={"file": ("leads.csv", b"name,email\nbob,b@x.io\n", "text/csv")})
+    assert response.headers["hx-retarget"] == "#batch-message"
+    assert "File rejected: missing required column(s)" in response.text
+
+
+def test_api_upload_rejects_bad_csv_with_400(fake_db: FakeSession) -> None:
+    response = client.post("/api/batches", files={"file": ("leads.csv", b'source,raw_text\nemail,"open\n', "text/csv")})
+    assert response.status_code == 400
+    assert "malformed CSV" in response.json()["error"]
+
+
+def test_home_page_has_the_upload_card() -> None:
+    html = client.get("/").text
+    assert 'hx-post="/ui/batches"' in html and 'hx-encoding="multipart/form-data"' in html
 
 
 # --- Intake form ---------------------------------------------------------------------------------------

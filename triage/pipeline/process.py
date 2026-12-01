@@ -10,6 +10,7 @@ Rules from CLAUDE.md that live here:
 import asyncio
 import hashlib
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
@@ -63,13 +64,25 @@ def process_lead(
     raw_text: str,
     external_id: str | None = None,
     batch_id: uuid.UUID | None = None,
+    on_created: Callable[[uuid.UUID], None] | None = None,
 ) -> ProcessOutcome:
+    """Run one lead through the pipeline.
+
+    on_created(lead_id) is called right after a NEW lead is saved as RECEIVED and before
+    any LLM call. CSV batches use it to link the row to its lead immediately, so a retried
+    row can recognise its own unfinished lead (instead of calling it a duplicate).
+    """
     with Session(get_engine(), expire_on_commit=False) as session:
-        return _process(session, source, raw_text, external_id, batch_id)
+        return _process(session, source, raw_text, external_id, batch_id, on_created)
 
 
 def _process(
-    session: Session, source: str, raw_text: str, external_id: str | None, batch_id: uuid.UUID | None
+    session: Session,
+    source: str,
+    raw_text: str,
+    external_id: str | None,
+    batch_id: uuid.UUID | None,
+    on_created: Callable[[uuid.UUID], None] | None = None,
 ) -> ProcessOutcome:
     digest = content_hash(raw_text)
 
@@ -98,6 +111,11 @@ def _process(
 
     # Phase 2: the lead is safely stored. From here on it can't be lost.
     if new_lead is not None:
+        if on_created is not None:
+            try:
+                on_created(new_lead.id)
+            except Exception:  # best effort: never block the pipeline for a bookkeeping hook
+                pass
         _run_pipeline(session, new_lead)
         return ProcessOutcome(new_lead, "created")
     assert existing is not None

@@ -8,6 +8,13 @@
   {% endfor %}
 </nav>
 
+<p>
+  <a role="button" class="secondary outline" href="/api/leads/export?status={{ status }}" download>
+    Export CSV ({{ "all leads" if status == "ALL" else status_labels.get(status, status) }})
+  </a>
+  <small class="muted">Exports every lead in this view, not just the rows shown below.</small>
+</p>
+
 <!-- Reloads this table (keeping the current filter) whenever a lead changes. -->
 <div hx-get="/ui/leads?status={{ status }}" hx-trigger="leads-changed from:body" hx-target="#leads">
   <div class="overflow-auto">

@@ -288,3 +288,60 @@ def test_groq_request_settings() -> None:
     assert body["response_format"] == {"type": "json_object"}
     assert body["reasoning_effort"] == "low"
     assert body["max_completion_tokens"] == 400
+
+
+# --- 16-19: exponential backoff on 429 from the LAST provider ---------------------------------------
+
+
+def recording_sleep(clock: FakeClock) -> tuple[list[float], Any]:
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        clock.now += seconds
+
+    return waits, sleep
+
+
+def test_last_provider_429_backs_off_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_API_KEY")  # Gemini is the only (= last) provider
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+    apis = FakeAPIs(gemini=[httpx.Response(429), httpx.Response(429), gemini_reply(json.dumps(GOOD))])
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert result.succeeded and result.provider == "gemini"
+    assert waits == [1.0, 2.0]  # 1 s, then 2 s (rng=0.5 means no jitter)
+    assert [a.outcome for a in result.attempts] == ["not_configured", "rate_limited", "rate_limited", "ok"]
+    assert [a.backoff_ms for a in result.attempts] == [None, 1000, 2000, None]
+
+
+def test_backoff_uses_retry_after_when_smaller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_API_KEY")
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+    apis = FakeAPIs(gemini=[httpx.Response(429, headers={"retry-after": "0.3"}), gemini_reply(json.dumps(GOOD))])
+    extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert waits == [pytest.approx(0.3)]
+
+
+def test_backoff_never_goes_past_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_API_KEY")
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+
+    def slow_429(request: httpx.Request) -> httpx.Response:
+        clock.now = 18.5  # only 1.5 s left: a 1 s wait would leave < 1 s for the next call
+        return httpx.Response(429)
+
+    apis = FakeAPIs(gemini=[slow_429])
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert waits == []  # didn't wait
+    assert not result.succeeded  # -> regex fallback, lead still saved for review
+
+
+def test_groq_429_still_goes_straight_to_gemini_without_waiting() -> None:
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+    apis = FakeAPIs(groq=[httpx.Response(429)], gemini=[gemini_reply(json.dumps(GOOD))])
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert result.provider == "gemini" and waits == []

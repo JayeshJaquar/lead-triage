@@ -19,6 +19,20 @@ LLM_TIMEOUT_SECONDS = 10.0  # max time for ONE call to an LLM
 EXTRACT_BUDGET_SECONDS = 20.0  # max time for ALL extraction attempts together
 
 
+def _int_env(name: str, default: int, low: int, high: int) -> int:
+    """Read a whole number from the environment, falling back to the default, kept within [low, high]."""
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        value = default
+    return max(low, min(high, value))
+
+
+# --- Bulk CSV settings (change on Vercel without touching code) --------------------------
+TICK_SIZE = _int_env("TICK_SIZE", 6, 1, 20)  # rows claimed per tick request
+BATCH_CONCURRENCY = _int_env("BATCH_CONCURRENCY", 3, 1, 10)  # leads processed at once in a tick
+
+
 def get_groq_api_key() -> str | None:
     """Groq key, or None if it isn't set (then Groq is skipped)."""
     return os.environ.get("GROQ_API_KEY", "").strip() or None

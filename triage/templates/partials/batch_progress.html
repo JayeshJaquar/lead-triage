@@ -1,0 +1,41 @@
+{# While unfinished, this element asks for the next tick 2 s after it is shown. Each response
+   replaces it (outerHTML), so one browser never runs two ticks at the same time. #}
+<div id="batch-{{ progress.batch.id }}"
+     {% if not progress.finished %}
+     hx-post="/api/batches/{{ progress.batch.id }}/tick"
+     hx-trigger="load delay:2s"
+     hx-swap="outerHTML"
+     {% endif %}>
+  <p>
+    <strong>{{ progress.batch.filename }}</strong>
+    · {{ progress.completed }} / {{ progress.batch.total_rows }} rows finished
+    {% if progress.finished %}· <span class="badge s-APPROVED">done</span>{% else %}· <span aria-busy="true">processing…</span>{% endif %}
+    · <a href="/batches/{{ progress.batch.id }}">link to this batch</a>
+  </p>
+  <progress value="{{ progress.percent }}" max="100"></progress>
+  <p class="muted"><small>
+    {% for status, count in progress.counts.items() if count %}{{ status | lower }}: {{ count }}{% if not loop.last %} · {% endif %}{% endfor %}
+  </small></p>
+  <details {% if progress.batch.total_rows <= 20 %}open{% endif %}>
+    <summary>Per-row status</summary>
+    <div class="overflow-auto">
+      <table>
+        <thead><tr><th>Line</th><th>Status</th><th>Lead</th><th>Note</th></tr></thead>
+        <tbody>
+          {% for row in progress.rows %}
+          <tr>
+            <td>{{ row.row_number }}</td>
+            <td><span class="badge s-{{ row_badge.get(row.status, 'RECEIVED') }}">{{ row.status | lower }}</span></td>
+            <td>
+              {% if row.lead_id %}
+              <a href="#" hx-get="/ui/leads/{{ row.lead_id }}" hx-target="#detail" hx-swap="innerHTML show:#detail:top">open</a>
+              {% endif %}
+            </td>
+            <td><small>{{ row.error or "" }}</small></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</div>

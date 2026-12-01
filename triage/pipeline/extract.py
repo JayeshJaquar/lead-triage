@@ -6,6 +6,7 @@ the raw text in code (guards). The final status is decided later by route(), not
 """
 
 import json
+import random
 import re
 import time
 import uuid
@@ -28,6 +29,8 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 MAX_INPUT_CHARS = 4000  # longer text is cut (token limits + input hardening)
 GROQ_MAX_COMPLETION_TOKENS = 400  # keeps us under Groq's free 8K tokens/minute
 MIN_CALL_SECONDS = 1.0  # don't start a call with less time than this left
+BACKOFF_BASE_SECONDS = 1.0  # first wait after a 429 on the last provider (then 2 s, 4 s)
+MAX_BACKOFFS = 3
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DOMAIN_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}")
@@ -64,9 +67,10 @@ class ProviderError(Exception):
     We do NOT retry the same provider. We move on to the next one.
     """
 
-    def __init__(self, outcome: str, message: str) -> None:
+    def __init__(self, outcome: str, message: str, retry_after: float | None = None) -> None:
         super().__init__(message)
         self.outcome = outcome
+        self.retry_after = retry_after  # seconds the server asked us to wait (429 only)
 
 
 class InvalidOutput(Exception):
@@ -95,6 +99,7 @@ class Attempt:
     duration_ms: int
     error: str | None = None
     output_snippet: str | None = None  # start of the model's reply, for debugging
+    backoff_ms: int | None = None  # set when we waited after a 429 before trying again
 
 
 @dataclass
@@ -164,8 +169,12 @@ def _post(
     except httpx.HTTPError as exc:
         raise ProviderError("network_error", f"{type(exc).__name__}: {exc}") from exc
     if response.status_code == 429:
-        retry_after = response.headers.get("retry-after", "?")
-        raise ProviderError("rate_limited", f"HTTP 429 (retry-after: {retry_after})")
+        header = response.headers.get("retry-after")
+        try:
+            retry_after = float(header) if header is not None else None
+        except ValueError:
+            retry_after = None  # e.g. an HTTP date; we use our own backoff instead
+        raise ProviderError("rate_limited", f"HTTP 429 (retry-after: {header or '?'})", retry_after)
     return response
 
 
@@ -386,26 +395,51 @@ def extract(
     raw_text: str,
     client: httpx.Client | None = None,
     clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    rng: Callable[[], float] = random.random,
 ) -> ExtractionResult:
     """Extract fields from raw_text. Never raises: the worst case is the regex fallback.
 
-    `client` and `clock` can be replaced in tests (fake HTTP, fake time).
+    `client`, `clock`, `sleep` and `rng` can be replaced in tests (fake HTTP, time, waiting, jitter).
     """
     if client is None:
         with httpx.Client() as own_client:
-            return _run(raw_text, own_client, clock)
-    return _run(raw_text, client, clock)
+            return _run(raw_text, own_client, clock, sleep, rng)
+    return _run(raw_text, client, clock, sleep, rng)
 
 
-def _run(raw_text: str, client: httpx.Client, clock: Callable[[], float]) -> ExtractionResult:
+def backoff_delay(retry_number: int, retry_after: float | None, rng: Callable[[], float]) -> float:
+    """1 s, 2 s, 4 s ... (or the server's retry-after if smaller), with +-20% random jitter.
+
+    Jitter spreads out retries so parallel batch rows don't all hit the API at the same instant.
+    """
+    delay = BACKOFF_BASE_SECONDS * (2**retry_number)
+    if retry_after is not None:
+        delay = min(delay, retry_after)
+    return delay * (0.8 + 0.4 * rng())
+
+
+def _run(
+    raw_text: str,
+    client: httpx.Client,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    rng: Callable[[], float],
+) -> ExtractionResult:
     deadline = clock() + config.EXTRACT_BUDGET_SECONDS
     base_messages = build_messages(raw_text)
     attempts: list[Attempt] = []
     failures: list[str] = []
+    providers = _providers()
 
-    for provider, model, call in _providers():
+    for index, (provider, model, call) in enumerate(providers):
+        is_last_provider = index == len(providers) - 1
         messages = list(base_messages)
-        for attempt_no in (1, 2):
+        attempt_no = 0
+        invalid_retries = 0
+        backoffs = 0
+        while True:
+            attempt_no += 1
             remaining = deadline - clock()
             if remaining < MIN_CALL_SECONDS:
                 return _fallback_result(raw_text, "time_budget_exceeded", attempts)
@@ -416,14 +450,21 @@ def _run(raw_text: str, client: httpx.Client, clock: Callable[[], float]) -> Ext
                 output = call(client, messages, timeout)
                 extracted = parse_and_validate(output)
             except ProviderError as exc:
-                # Timeout, 429, server error, no key...: give up on this provider.
-                attempts.append(
-                    Attempt(provider, model, attempt_no, exc.outcome, _ms(clock() - started), str(exc)[:300])
-                )
+                attempt = Attempt(provider, model, attempt_no, exc.outcome, _ms(clock() - started), str(exc)[:300])
+                attempts.append(attempt)
+                # 429 from the LAST provider: nobody to fall back to, so wait and try again
+                # (1 s, 2 s, 4 s) as long as the time budget allows.
+                if exc.outcome == "rate_limited" and is_last_provider and backoffs < MAX_BACKOFFS:
+                    delay = backoff_delay(backoffs, exc.retry_after, rng)
+                    if deadline - clock() - delay >= MIN_CALL_SECONDS:
+                        attempt.backoff_ms = _ms(delay)
+                        sleep(delay)
+                        backoffs += 1
+                        continue
+                # Otherwise (timeout, 429 with a next provider, server error, no key): move on.
                 failures.append(f"{provider}: {exc.outcome}")
                 break
             except InvalidOutput as exc:
-                # Bad answer: retry once, showing the model its mistake.
                 attempts.append(
                     Attempt(
                         provider, model, attempt_no, exc.outcome, _ms(clock() - started),
@@ -431,6 +472,10 @@ def _run(raw_text: str, client: httpx.Client, clock: Callable[[], float]) -> Ext
                     )
                 )
                 failures.append(f"{provider}: {exc.outcome}")
+                if invalid_retries >= 1:
+                    break  # second bad answer: try the next provider
+                # Bad answer: retry once, showing the model its mistake.
+                invalid_retries += 1
                 messages = list(base_messages)
                 if exc.output:
                     messages.append({"role": "assistant", "content": exc.output[:1000]})
