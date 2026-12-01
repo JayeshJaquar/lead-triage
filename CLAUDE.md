@@ -8,7 +8,7 @@ SQLAlchemy 2.0 + psycopg3 · Groq (primary LLM) + Gemini (fallback) · dnspython
 
 ## Layout
 main.py (exports `app`) · triage/{config,db,models,schemas,security}.py ·
-triage/pipeline/{extract,enrich,route,deliver,process}.py · triage/templates/ · tests/
+triage/pipeline/{extract,enrich,route,deliver,process}.py · triage/templates/ · scripts/init_db.py · tests/
 
 ## Non-negotiable rules
 - The LLM ONLY extracts fields. Final status is decided by a pure function route() in code.

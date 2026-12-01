@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 .env*
+!.env.example
 docs/private/
 .pytest_cache/
 .DS_Store
