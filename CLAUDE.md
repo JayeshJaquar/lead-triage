@@ -7,7 +7,7 @@ Jinja2 + HTMX + Pico CSS (CDN, no build step) · Pydantic v2 · Neon Postgres vi
 SQLAlchemy 2.0 + psycopg3 · Groq (primary LLM) + Gemini (fallback) · dnspython · httpx · pytest
 
 ## Layout
-main.py (exports `app`) · triage/{config,db,models,schemas,security}.py ·
+main.py (exports `app`) · triage/{config,constants,db,models,schemas,security}.py ·
 triage/pipeline/{extract,enrich,route,deliver,process}.py · triage/templates/ · scripts/init_db.py · tests/
 
 ## Non-negotiable rules

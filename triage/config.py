@@ -11,6 +11,23 @@ from dotenv import load_dotenv
 # .env file, so this does nothing and the real environment variables are used.
 load_dotenv()
 
+# --- LLM settings -----------------------------------------------------------------------
+# Model names can be changed in .env without touching code.
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+LLM_TIMEOUT_SECONDS = 10.0  # max time for ONE call to an LLM
+EXTRACT_BUDGET_SECONDS = 20.0  # max time for ALL extraction attempts together
+
+
+def get_groq_api_key() -> str | None:
+    """Groq key, or None if it isn't set (then Groq is skipped)."""
+    return os.environ.get("GROQ_API_KEY", "").strip() or None
+
+
+def get_gemini_api_key() -> str | None:
+    """Gemini key, or None if it isn't set (then Gemini is skipped)."""
+    return os.environ.get("GEMINI_API_KEY", "").strip() or None
+
 
 def get_database_url() -> str:
     """Return the Neon connection string in the form SQLAlchemy + psycopg3 expects."""
