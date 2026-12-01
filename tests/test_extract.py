@@ -141,10 +141,15 @@ def test_429_or_timeout_goes_straight_to_gemini(groq_failure: Any, outcome: str)
 
 
 def test_everything_fails_uses_regex_fallback() -> None:
-    apis = FakeAPIs(groq=[httpx.Response(500)], gemini=[httpx.Response(503)])
-    result = extract(TEXT, client=apis.client())
+    clock = FakeClock()
+    apis = FakeAPIs(groq=[httpx.Response(500)], gemini=[httpx.Response(503)] * 4)  # 1 try + 3 backoff retries
+
+    def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
     assert not result.succeeded
-    assert result.fallback_reason == "groq: http_error; gemini: http_error"
+    assert result.fallback_reason == "groq: unavailable; gemini: unavailable"
     assert result.extracted.email == "neha@freightpulse.com"
     assert result.extracted.intent == Intent.UNKNOWN
     assert result.extracted.confidence_score == 0.0
@@ -343,5 +348,36 @@ def test_groq_429_still_goes_straight_to_gemini_without_waiting() -> None:
     clock = FakeClock()
     waits, sleep = recording_sleep(clock)
     apis = FakeAPIs(groq=[httpx.Response(429)], gemini=[gemini_reply(json.dumps(GOOD))])
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert result.provider == "gemini" and waits == []
+
+
+def test_last_provider_503_high_demand_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found in the live 50-row load test: Gemini answered 503 'high demand' and we gave up at once."""
+    monkeypatch.delenv("GROQ_API_KEY")
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+    overloaded = httpx.Response(503, json={"error": {"message": "This model is currently experiencing high demand."}})
+    apis = FakeAPIs(gemini=[overloaded, gemini_reply(json.dumps(GOOD))])
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert result.succeeded
+    assert waits == [1.0]
+    assert [a.outcome for a in result.attempts] == ["not_configured", "unavailable", "ok"]
+
+
+def test_client_errors_are_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_API_KEY")
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+    apis = FakeAPIs(gemini=[httpx.Response(403, json={"error": {"message": "API key invalid"}})])
+    result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
+    assert waits == []  # retrying a bad key won't help
+    assert result.fallback_reason == "groq: not_configured; gemini: http_error"
+
+
+def test_groq_5xx_moves_to_gemini_without_waiting() -> None:
+    clock = FakeClock()
+    waits, sleep = recording_sleep(clock)
+    apis = FakeAPIs(groq=[httpx.Response(502)], gemini=[gemini_reply(json.dumps(GOOD))])
     result = extract(TEXT, client=apis.client(), clock=clock, sleep=sleep, rng=lambda: 0.5)
     assert result.provider == "gemini" and waits == []

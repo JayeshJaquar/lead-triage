@@ -31,6 +31,7 @@ GROQ_MAX_COMPLETION_TOKENS = 400  # keeps us under Groq's free 8K tokens/minute
 MIN_CALL_SECONDS = 1.0  # don't start a call with less time than this left
 BACKOFF_BASE_SECONDS = 1.0  # first wait after a 429 on the last provider (then 2 s, 4 s)
 MAX_BACKOFFS = 3
+RETRYABLE_OUTCOMES = {"rate_limited", "unavailable"}  # 429 and 5xx: temporary, worth a retry
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DOMAIN_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}")
@@ -178,6 +179,12 @@ def _post(
     return response
 
 
+def _http_error(response: httpx.Response) -> ProviderError:
+    """5xx = the provider is temporarily overloaded/down (worth retrying); 4xx = our request is wrong."""
+    outcome = "unavailable" if response.status_code >= 500 else "http_error"
+    return ProviderError(outcome, f"HTTP {response.status_code}: {_error_text(response)}")
+
+
 def _error_text(response: httpx.Response) -> str:
     """Short, readable error message from an error response."""
     try:
@@ -205,7 +212,7 @@ def call_groq(client: httpx.Client, messages: list[dict[str, str]], timeout: flo
         # In JSON mode Groq answers 400 when the model produced invalid JSON.
         raise InvalidOutput("provider_rejected", f"Groq HTTP 400: {_error_text(response)}")
     if response.status_code >= 400:
-        raise ProviderError("http_error", f"HTTP {response.status_code}: {_error_text(response)}")
+        raise _http_error(response)
     try:
         choice = response.json()["choices"][0]
         content = choice["message"]["content"] or ""
@@ -237,7 +244,7 @@ def call_gemini(client: httpx.Client, messages: list[dict[str, str]], timeout: f
     # Key in a header, not in the URL, so it can never appear in a stored error message.
     response = _post(client, url, {"x-goog-api-key": key}, body, timeout)
     if response.status_code >= 400:
-        raise ProviderError("http_error", f"HTTP {response.status_code}: {_error_text(response)}")
+        raise _http_error(response)
     try:
         data = response.json()
     except ValueError as exc:
@@ -452,9 +459,9 @@ def _run(
             except ProviderError as exc:
                 attempt = Attempt(provider, model, attempt_no, exc.outcome, _ms(clock() - started), str(exc)[:300])
                 attempts.append(attempt)
-                # 429 from the LAST provider: nobody to fall back to, so wait and try again
-                # (1 s, 2 s, 4 s) as long as the time budget allows.
-                if exc.outcome == "rate_limited" and is_last_provider and backoffs < MAX_BACKOFFS:
+                # 429 or a temporary 5xx ("high demand") from the LAST provider: nobody to
+                # fall back to, so wait and try again (1 s, 2 s, 4 s) while the budget allows.
+                if exc.outcome in RETRYABLE_OUTCOMES and is_last_provider and backoffs < MAX_BACKOFFS:
                     delay = backoff_delay(backoffs, exc.retry_after, rng)
                     if deadline - clock() - delay >= MIN_CALL_SECONDS:
                         attempt.backoff_ms = _ms(delay)
