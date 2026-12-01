@@ -67,6 +67,47 @@ class ExtractedLead(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+ALLOWED_SOURCES = ("dm", "email", "form", "transcript")
+MAX_RAW_TEXT_CHARS = 20_000
+MAX_EXTERNAL_ID_CHARS = 255
+
+
+def validate_ingest_body(body: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """Check one incoming lead (API body or UI form). Returns (clean values, None) or (None, error).
+
+    Done by hand because FastAPI's automatic validation answers 422, and the spec
+    requires 400 with a clear JSON error.
+    """
+    if not isinstance(body, dict):
+        return None, "request body must be a JSON object"
+
+    raw_text = body.get("raw_text")
+    if "raw_text" not in body or raw_text is None:
+        return None, "raw_text is required"
+    if not isinstance(raw_text, str):
+        return None, "raw_text must be a string"
+    if not raw_text.strip():
+        return None, "raw_text must not be empty"
+    if len(raw_text) > MAX_RAW_TEXT_CHARS:
+        return None, f"raw_text is too long (max {MAX_RAW_TEXT_CHARS} characters)"
+
+    source = body.get("source")
+    if source is None:
+        source = "unknown"
+    elif not isinstance(source, str) or source.strip().lower() not in ALLOWED_SOURCES:
+        return None, f"source must be one of: {', '.join(ALLOWED_SOURCES)}"
+    else:
+        source = source.strip().lower()
+
+    external_id = body.get("external_id")
+    if external_id is not None and (
+        not isinstance(external_id, str) or len(external_id) > MAX_EXTERNAL_ID_CHARS
+    ):
+        return None, f"external_id must be a string of at most {MAX_EXTERNAL_ID_CHARS} characters"
+
+    return {"source": source, "raw_text": raw_text, "external_id": external_id}, None
+
+
 class Enrichment(BaseModel):
     """The `enrichment` object from the spec.
 

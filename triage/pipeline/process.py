@@ -12,7 +12,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -20,10 +20,16 @@ from sqlalchemy.orm import Session
 
 from triage.db import get_engine
 from triage.models import Lead, LeadEvent, LeadStatus
+from triage.pipeline.deliver import deliver_lead
 from triage.pipeline.enrich import enrich, save_enrichment_event
 from triage.pipeline.extract import apply_guards, extract, regex_fallback, save_extraction_events
+from triage.pipeline.responses import build_ingest_response, build_processing_response
 from triage.pipeline.route import route
-from triage.schemas import Enrichment, ExtractedLead
+from triage.schemas import Enrichment
+
+# Re-exported so existing imports (main.py, tests) keep working.
+__all__ = ["LeadNotSaved", "ProcessOutcome", "build_ingest_response", "build_processing_response",
+           "content_hash", "process_lead", "try_take_over"]
 
 # A lead stuck in RECEIVED for longer than this was abandoned by a crashed run.
 # The pipeline itself is capped at ~35 s, so a lead that's really still running is never this old.
@@ -216,6 +222,13 @@ def _run_pipeline(session: Session, lead: Lead) -> None:
     except Exception as exc:  # safety net: the lead is stored, so park it for a human
         session.rollback()
         _mark_pipeline_error(session, lead, exc)
+        return
+
+    # Outside the safety net on purpose: a webhook problem must never change the lead's
+    # status. deliver_lead() records its own failures and never raises.
+    if lead.status == LeadStatus.AUTO_QUALIFIED:
+        deliver_lead(session, lead.id, "auto_qualified")
+        session.refresh(lead)  # reload in this session before the caller uses it
 
 
 def _mark_pipeline_error(session: Session, lead: Lead, exc: Exception) -> None:
@@ -235,31 +248,3 @@ def _mark_pipeline_error(session: Session, lead: Lead, exc: Exception) -> None:
         )
     )
     session.commit()
-
-
-# --- What /api/ingest returns -------------------------------------------------------------------
-
-
-def build_ingest_response(lead: Lead) -> dict[str, Any]:
-    """Exactly the response shape from the spec (same for new and duplicate leads)."""
-    if lead.extracted is None:  # shouldn't happen for a finished lead, but never return a broken shape
-        extracted = apply_guards(regex_fallback(lead.raw_text), lead.raw_text).extracted.model_dump(mode="json")
-    else:
-        # Postgres JSONB doesn't keep key order. Re-building through the model puts the
-        # keys back in the spec's order (contact_name, email, company_name, ...).
-        extracted = ExtractedLead.model_validate(lead.extracted).model_dump(mode="json")
-    return {
-        "lead_id": str(lead.id),
-        "status": str(lead.status),
-        "extracted": extracted,
-        "enrichment": Enrichment.model_validate(lead.enrichment or {}).to_api(),
-        "routing_reason": lead.routing_reason or "",
-    }
-
-
-def build_processing_response(lead: Lead) -> dict[str, Any]:
-    return {
-        "lead_id": str(lead.id),
-        "status": "PROCESSING",
-        "message": "identical lead is already being processed",
-    }

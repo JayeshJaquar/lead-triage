@@ -11,7 +11,10 @@ Before every request (and every redirect) we:
 import asyncio
 import ipaddress
 import socket
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -121,7 +124,11 @@ async def safe_get(
         check_url(current)
         host = current.raw_host.decode("ascii")
         ips = await resolve_public_ips(host, current.port or DEFAULT_PORTS[current.scheme])
-        status, ip, location, body = await _get_pinned(client, current, host, ips, max_bytes)
+        async with _pinned(client, "GET", current, host, ips) as (response, ip):
+            status = response.status_code
+            location = response.headers.get("location")
+            is_redirect = status in REDIRECT_CODES and location
+            body = "" if is_redirect or not _is_html(response) else await _read_limited(response, max_bytes)
 
         if status in REDIRECT_CODES and location:
             if len(redirects) >= max_redirects:
@@ -133,30 +140,67 @@ async def safe_get(
         return FetchResult(status, str(current), ip, redirects, body)
 
 
-async def _get_pinned(
-    client: httpx.AsyncClient, url: httpx.URL, host: str, ips: list[str], max_bytes: int
-) -> tuple[int, str, str | None, str]:
-    """Connect to one of the CHECKED addresses, trying the next one on a connection error."""
+@dataclass
+class PostResult:
+    status_code: int
+    connected_ip: str
+    body_snippet: str  # start of the reply, at most max_response_bytes
+
+
+async def safe_post(
+    client: httpx.AsyncClient, url: str, payload: Any, *, max_response_bytes: int = 2000
+) -> PostResult:
+    """POST JSON to a URL with the same checks as safe_get.
+
+    Redirects are NOT followed: re-sending a POST somewhere new is risky, so a 3xx
+    reply is simply returned (and the caller records it as "not delivered").
+    """
+    target = httpx.URL(url)
+    check_url(target)
+    host = target.raw_host.decode("ascii")
+    ips = await resolve_public_ips(host, target.port or DEFAULT_PORTS[target.scheme])
+    async with _pinned(
+        client, "POST", target, host, ips, json_body=payload, accept="application/json, */*"
+    ) as (response, ip):
+        snippet = await _read_limited(response, max_response_bytes)
+        return PostResult(response.status_code, ip, snippet)
+
+
+@asynccontextmanager
+async def _pinned(
+    client: httpx.AsyncClient,
+    method: str,
+    url: httpx.URL,
+    host: str,
+    ips: list[str],
+    *,
+    json_body: Any = None,
+    accept: str = "text/html,*/*;q=0.8",
+) -> AsyncIterator[tuple[httpx.Response, str]]:
+    """Open a response from one of the CHECKED addresses, trying the next on a connection error.
+
+    Used as:  async with _pinned(...) as (response, ip): ...
+    The response is always closed afterwards.
+    """
     last_error: Exception | None = None
     for ip in ips:
         request = client.build_request(
-            "GET",
+            method,
             url.copy_with(host=ip),  # connect to this exact address...
-            headers={"Host": host, "User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.8"},
+            headers={"Host": host, "User-Agent": USER_AGENT, "Accept": accept},
+            json=json_body,
             extensions={"sni_hostname": host},  # ...but verify TLS for the real domain
         )
         try:
             response = await client.send(request, stream=True)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             last_error = exc
-            continue  # this address didn't answer: try the next checked one
+            continue  # this address didn't answer (nothing was sent): try the next checked one
         try:
-            location = response.headers.get("location")
-            is_redirect = response.status_code in REDIRECT_CODES and location
-            body = "" if is_redirect or not _is_html(response) else await _read_limited(response, max_bytes)
+            yield response, ip
         finally:
             await response.aclose()
-        return response.status_code, ip, location, body
+        return
     assert last_error is not None
     raise last_error
 

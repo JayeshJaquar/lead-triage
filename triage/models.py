@@ -146,6 +146,10 @@ class WebhookDelivery(Base):
     """One attempt to POST a lead to the outbound webhook URL."""
 
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        # Safety net: one lead can never have two rows with the same attempt number.
+        Index("uq_webhook_deliveries_lead_attempt", "lead_id", "attempt", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[uuid.UUID] = mapped_column(

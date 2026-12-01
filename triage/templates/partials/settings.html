@@ -1,0 +1,19 @@
+<div id="settings">
+  <p>Current: <code>{{ current }}</code></p>
+  {% if message %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+  {% if error %}<p class="notice err" role="alert">{{ error }}</p>{% endif %}
+  <form onsubmit="return false">
+    <div role="group">
+      <input type="url" name="url" placeholder="https://webhook.site/…" aria-label="Webhook URL">
+      <button type="submit"
+              hx-post="/ui/settings/webhook"
+              hx-target="#settings"
+              hx-swap="outerHTML"
+              hx-disabled-elt="this">Save</button>
+    </div>
+  </form>
+  <small class="muted">
+    Auto-Qualified and Approved leads are POSTed here as JSON. Discord and Slack webhook URLs get a
+    chat message instead. Only public http(s) addresses are accepted. Save an empty box to turn it off.
+  </small>
+</div>

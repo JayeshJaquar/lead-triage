@@ -7,8 +7,9 @@ Jinja2 + HTMX + Pico CSS (CDN, no build step) · Pydantic v2 · Neon Postgres vi
 SQLAlchemy 2.0 + psycopg3 · Groq (primary LLM) + Gemini (fallback) · dnspython · httpx · pytest
 
 ## Layout
-main.py (exports `app`) · triage/{config,constants,db,models,schemas,security}.py ·
-triage/pipeline/{extract,enrich,route,deliver,process}.py · triage/templates/ · scripts/init_db.py · tests/
+main.py (exports `app`, /api/* routes) · triage/{config,constants,db,models,schemas,security,web}.py ·
+triage/pipeline/{extract,enrich,route,deliver,process,review,responses}.py · triage/templates/ (+ partials/) ·
+scripts/init_db.py · tests/
 
 ## Non-negotiable rules
 - The LLM ONLY extracts fields. Final status is decided by a pure function route() in code.

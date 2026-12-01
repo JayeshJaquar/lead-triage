@@ -1,0 +1,123 @@
+<article>
+  <header>
+    <h3>
+      Lead <code>{{ lead.id | string | truncate(8, True, "") }}</code>
+      <span class="badge s-{{ lead.status }}">{{ status_labels.get(lead.status, lead.status) }}</span>
+    </h3>
+    <small class="muted">
+      source: {{ lead.source }}
+      {% if lead.external_id %}· external id: {{ lead.external_id }}{% endif %}
+      · received {{ lead.created_at | fmt_time }} · updated {{ lead.updated_at | fmt_time }}
+    </small>
+  </header>
+
+  {% if message %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+  {% if error %}<p class="notice err" role="alert">{{ error }}</p>{% endif %}
+
+  <h4>Routing reason</h4>
+  <p>{{ lead.routing_reason or "—" }}</p>
+
+  <h4>Raw input</h4>
+  <pre>{{ lead.raw_text }}</pre>
+
+  {% if is_review %}
+  <h4>Review</h4>
+  <p class="muted">Correct anything the AI got wrong, then approve (sends the webhook) or reject.</p>
+  <form id="review-form" onsubmit="return false">
+    <div class="grid">
+      <label>Contact name <input name="contact_name" value="{{ extracted.contact_name or '' }}"></label>
+      <label>Email <input name="email" value="{{ extracted.email or '' }}"></label>
+    </div>
+    <div class="grid">
+      <label>Company <input name="company_name" value="{{ extracted.company_name or '' }}"></label>
+      <label>Company domain <input name="company_domain" value="{{ extracted.company_domain or '' }}"></label>
+    </div>
+    <div class="grid">
+      <label>Intent
+        <select name="intent">
+          {% for value in intents %}<option{% if value == extracted.intent %} selected{% endif %}>{{ value }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Urgency
+        <select name="urgency">
+          {% for value in urgencies %}<option{% if value == extracted.urgency %} selected{% endif %}>{{ value }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Budget <input name="budget" value="{{ extracted.budget or '' }}"></label>
+    </div>
+    <label>Summary <textarea name="summary" rows="2">{{ extracted.summary or "" }}</textarea></label>
+    <div role="group">
+      <button type="submit"
+              hx-post="/ui/leads/{{ lead.id }}/approve"
+              hx-target="#detail"
+              hx-disabled-elt="this">Approve</button>
+      <button type="button" class="secondary"
+              hx-post="/ui/leads/{{ lead.id }}/reject"
+              hx-target="#detail"
+              hx-confirm="Reject this lead?"
+              hx-disabled-elt="this">Reject</button>
+    </div>
+  </form>
+  {% endif %}
+
+  <div class="grid">
+    <div>
+      <h4>Extracted</h4>
+      <pre>{{ extracted | pretty_json }}</pre>
+    </div>
+    <div>
+      <h4>Enrichment</h4>
+      <pre>{{ (lead.enrichment or {}) | pretty_json }}</pre>
+    </div>
+  </div>
+
+  <h4>Webhook deliveries</h4>
+  {% if deliveries %}
+  <div class="overflow-auto">
+    <table>
+      <thead><tr><th>#</th><th>Time</th><th>Destination</th><th>HTTP</th><th>Result</th><th>Error</th></tr></thead>
+      <tbody>
+        {% for delivery in deliveries %}
+        <tr>
+          <td>{{ delivery.attempt }}</td>
+          <td><small>{{ delivery.created_at | fmt_time }}</small></td>
+          <td><code>{{ mask_url(delivery.url) }}</code></td>
+          <td>{{ delivery.status_code or "—" }}</td>
+          <td>{% if delivery.success %}<span class="badge s-APPROVED">delivered</span>{% else %}<span class="badge s-REJECTED">failed</span>{% endif %}</td>
+          <td><small>{{ delivery.error or "" }}</small></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No webhook attempts yet.</p>
+  {% endif %}
+  {% if show_retry %}
+  <button type="button"
+          hx-post="/ui/leads/{{ lead.id }}/retry-webhook"
+          hx-target="#detail"
+          hx-disabled-elt="this">{{ "Retry webhook" if deliveries else "Send webhook" }}</button>
+  {% endif %}
+
+  <h4>Execution trace</h4>
+  <div class="overflow-auto">
+    <table>
+      <thead><tr><th>Time</th><th>Step</th><th>ms</th><th>Details</th></tr></thead>
+      <tbody>
+        {% for event in events %}
+        <tr>
+          <td><small>{{ event.created_at | fmt_time }}</small></td>
+          <td><code>{{ event.step }}</code></td>
+          <td>{{ event.duration_ms if event.duration_ms is not none else "" }}</td>
+          <td>
+            {% if event.payload %}
+            <details><summary>show</summary><pre>{{ event.payload | pretty_json }}</pre></details>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>

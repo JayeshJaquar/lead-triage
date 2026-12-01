@@ -1,0 +1,42 @@
+<nav role="group" aria-label="Filter leads by status">
+  {% for key, label in tabs %}
+  <button type="button"
+          class="{% if key != status %}secondary outline{% endif %}"
+          aria-pressed="{{ 'true' if key == status else 'false' }}"
+          hx-get="/ui/leads?status={{ key }}"
+          hx-target="#leads">{{ label }}</button>
+  {% endfor %}
+</nav>
+
+<!-- Reloads this table (keeping the current filter) whenever a lead changes. -->
+<div hx-get="/ui/leads?status={{ status }}" hx-trigger="leads-changed from:body" hx-target="#leads">
+  <div class="overflow-auto">
+    <table class="striped">
+      <thead>
+        <tr><th>Received</th><th>Status</th><th>Contact</th><th>Intent</th><th>Source</th><th>Routing reason</th></tr>
+      </thead>
+      <tbody>
+        {% for lead in leads %}
+        {% set ex = lead.extracted or {} %}
+        <tr class="clickable" tabindex="0"
+            hx-get="/ui/leads/{{ lead.id }}"
+            hx-trigger="click, keyup[key=='Enter']"
+            hx-target="#detail"
+            hx-swap="innerHTML show:#detail:top">
+          <td><small>{{ lead.created_at | fmt_time }}</small></td>
+          <td><span class="badge s-{{ lead.status }}">{{ status_labels.get(lead.status, lead.status) }}</span></td>
+          <td>{{ ex.contact_name or "—" }}<br><small>{{ ex.company_name or ex.email or "" }}</small></td>
+          <td>{{ ex.intent or "—" }}</td>
+          <td>{{ lead.source }}</td>
+          <td><small>{{ (lead.routing_reason or "") | truncate(90) }}</small></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">No leads here yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if leads | length >= limit %}
+  <p class="muted"><small>Showing the newest {{ limit }}.</small></p>
+  {% endif %}
+</div>

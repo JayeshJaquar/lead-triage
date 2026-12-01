@@ -84,14 +84,17 @@ GOOD = ExtractedLead(
 
 
 @pytest.fixture
-def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    """Fake extract + enrich (no LLM, no network) and count how often extract runs."""
-    counts = {"extract": 0}
+def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Fake extract + enrich + webhook (no LLM, no network) and count calls.
+
+    Set fakes["extracted"] in a test to change what the fake LLM "returns".
+    """
+    state: dict[str, Any] = {"extract": 0, "deliver": [], "extracted": GOOD}
 
     def fake_extract(raw_text: str) -> ExtractionResult:
-        counts["extract"] += 1
+        state["extract"] += 1
         return ExtractionResult(
-            extracted=GOOD, succeeded=True, provider="fake", model="fake", fallback_reason=None,
+            extracted=state["extracted"], succeeded=True, provider="fake", model="fake", fallback_reason=None,
             attempts=[Attempt("fake", "fake", 1, "ok", 5)],
         )
 
@@ -99,9 +102,13 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
         enrichment = Enrichment(domain_valid=True, is_free_email=False, website_live=True, website_status_code=200)
         return EnrichmentResult(enrichment, {"mx": None, "website": None}, 3)
 
+    def fake_deliver(session: Session, lead_id: uuid.UUID, trigger: str) -> None:
+        state["deliver"].append(trigger)
+
     monkeypatch.setattr(process, "extract", fake_extract)
     monkeypatch.setattr(process, "enrich", fake_enrich)
-    return counts
+    monkeypatch.setattr(process, "deliver_lead", fake_deliver)
+    return state
 
 
 @pytest.fixture
@@ -151,6 +158,27 @@ def test_new_lead_runs_full_pipeline_then_duplicate(fakes: dict[str, int], db: S
     assert again.lead.id == first.lead.id
     assert steps_for(db, first.lead.id)[-1] == "duplicate_submission"
     assert fakes["extract"] == 1  # not processed twice
+
+
+@needs_db
+def test_only_auto_qualified_leads_trigger_the_webhook(
+    fakes: dict[str, Any], db: Session, unique_text: str
+) -> None:
+    fakes["extracted"] = GOOD.model_copy(update={"confidence_score": 0.5})  # -> NEEDS_REVIEW
+    review = process_lead("email", unique_text)
+    assert review.lead.status == LeadStatus.NEEDS_REVIEW
+    assert fakes["deliver"] == []
+
+
+@needs_db
+def test_auto_qualified_lead_triggers_the_webhook_once(
+    fakes: dict[str, Any], db: Session, unique_text: str
+) -> None:
+    outcome = process_lead("email", unique_text)
+    assert outcome.lead.status == LeadStatus.AUTO_QUALIFIED
+    assert fakes["deliver"] == ["auto_qualified"]
+    process_lead("email", unique_text)  # duplicate: not sent again
+    assert fakes["deliver"] == ["auto_qualified"]
 
 
 @needs_db

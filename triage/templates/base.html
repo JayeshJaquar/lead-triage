@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <!-- Pico CSS: classless styling from a CDN (no build step). Version pinned. -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css">
+  <!-- HTMX: lets HTML elements make requests and swap in the response. Version pinned. -->
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+  <style>
+    :root {
+      --ok-bg: rgba(34, 160, 90, .16);   --ok-fg: #1c7f48;
+      --warn-bg: rgba(220, 150, 20, .18); --warn-fg: #8a5a00;
+      --bad-bg: rgba(210, 50, 50, .16);  --bad-fg: #a8262b;
+      --info-bg: rgba(60, 110, 220, .16); --info-fg: #2f55b0;
+      --muted-bg: rgba(128, 128, 128, .18); --muted-fg: inherit;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --ok-fg: #6fd69b; --warn-fg: #f0c060; --bad-fg: #f08a8e; --info-fg: #8fb0ff; }
+    }
+    .badge { display: inline-block; padding: .1rem .55rem; border-radius: 1rem;
+             font-size: .78rem; font-weight: 600; white-space: nowrap; }
+    .s-AUTO_QUALIFIED, .s-APPROVED { background: var(--ok-bg); color: var(--ok-fg); }
+    .s-NEEDS_REVIEW { background: var(--warn-bg); color: var(--warn-fg); }
+    .s-REJECTED { background: var(--bad-bg); color: var(--bad-fg); }
+    .s-RECEIVED { background: var(--info-bg); color: var(--info-fg); }
+    .notice { padding: .55rem .8rem; border-radius: .4rem; margin-bottom: 1rem; }
+    .notice.ok { background: var(--ok-bg); }
+    .notice.err { background: var(--bad-bg); }
+    .clickable { cursor: pointer; }
+    .clickable:hover td, .clickable:focus td { background: var(--muted-bg); }
+    pre { white-space: pre-wrap; word-break: break-word; max-height: 24rem; overflow: auto; padding: .75rem; }
+    td small, .muted { color: var(--pico-muted-color); }
+    .htmx-indicator { display: none; }
+    .htmx-request.htmx-indicator, .htmx-request .htmx-indicator { display: inline; }
+    nav[role="group"] { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

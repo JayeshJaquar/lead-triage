@@ -1,22 +1,68 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ title }}</title>
-  <!-- Pico CSS: classless styling, loaded from a CDN (no build step). Version pinned. -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css">
-  <!-- HTMX: lets HTML elements make requests and swap in the response. Version pinned. -->
-  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
-</head>
-<body>
-  <main class="container">
-    <h1>{{ title }}</h1>
-    <p>Lead intake &amp; triage pipeline.</p>
+{% extends "base.html" %}
+{% block content %}
+<hgroup>
+  <h1>{{ title }}</h1>
+  <p>Paste a messy lead, or send one to <code>POST /api/ingest</code>. It's extracted by an LLM, checked live, and routed by fixed rules.</p>
+</hgroup>
 
-    <!-- Clicking calls GET /api/health and puts the reply inside #health-result. -->
-    <button hx-get="/api/health" hx-target="#health-result">Check API health</button>
-    <pre id="health-result"></pre>
-  </main>
-</body>
-</html>
+<div class="grid">
+  <!-- 1. Intake form -->
+  <article>
+    <header><strong>New lead</strong></header>
+    <form id="intake-form" onsubmit="return false">
+      <p class="muted">Try a sample:</p>
+      <div role="group">
+        {% for preset in presets %}
+        <button type="button" class="secondary outline" onclick="fillPreset({{ loop.index0 }})">{{ preset.label }}</button>
+        {% endfor %}
+      </div>
+      <label>
+        Source
+        <select name="source" id="intake-source">
+          {% for source in sources %}<option value="{{ source }}"{% if source == "email" %} selected{% endif %}>{{ source }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>
+        Lead text
+        <textarea name="raw_text" id="intake-text" rows="5" maxlength="20000"
+                  placeholder="Paste an email, form submission, DM or call transcript…"></textarea>
+      </label>
+      <button type="submit"
+              hx-post="/ui/leads"
+              hx-target="#detail"
+              hx-swap="innerHTML show:#detail:top"
+              hx-disabled-elt="this"
+              hx-indicator="#intake-spinner"
+              hx-on::before-request="document.getElementById('intake-message').innerHTML = ''">
+        Process lead
+      </button>
+      <span id="intake-spinner" class="htmx-indicator" aria-busy="true">Processing: extraction + live checks can take up to ~30 s…</span>
+      <div id="intake-message" aria-live="polite"></div>
+    </form>
+  </article>
+
+  <!-- 2. Webhook settings (loads itself, so this page needs no database) -->
+  <article>
+    <header><strong>Outbound webhook</strong></header>
+    <div id="settings" hx-get="/ui/settings/webhook" hx-trigger="load" hx-swap="outerHTML">Loading…</div>
+  </article>
+</div>
+
+<!-- 3. Leads table with filter tabs (loads itself) -->
+<section>
+  <h2>Leads</h2>
+  <div id="leads" hx-get="/ui/leads?status=ALL" hx-trigger="load">Loading…</div>
+</section>
+
+<!-- 4. Detail panel: filled when a row is clicked or a lead is submitted -->
+<section id="detail" aria-live="polite"></section>
+
+<script>
+  // The sample buttons only fill the form; nothing is sent until "Process lead".
+  const PRESETS = {{ presets | tojson }};
+  function fillPreset(index) {
+    document.getElementById("intake-text").value = PRESETS[index].text;
+    document.getElementById("intake-source").value = PRESETS[index].source;
+  }
+</script>
+{% endblock %}
