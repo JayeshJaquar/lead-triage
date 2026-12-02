@@ -87,7 +87,7 @@ detected automatically, so no `vercel.json` is needed.
 ## Tests
 
 ```bash
-pytest -q                                  # 219 tests, no network or database needed (all APIs faked)
+pytest -q                                  # 221 tests, no network or database needed (all APIs faked)
 RUN_DB_TESTS=1 pytest -q                   # + real-Postgres tests: row locks, SKIP LOCKED races, takeovers
 bash tests/attack.sh https://lead-triage-nu.vercel.app   # 20 hostile checks against a live deployment
 python -m scripts.make_load_csv load.csv   # 50-row load test file; scripts/batch_report.py <batch_id> summarises a run

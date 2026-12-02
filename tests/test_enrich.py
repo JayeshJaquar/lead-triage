@@ -132,6 +132,35 @@ def test_https_connect_error_falls_back_to_http() -> None:
     assert check.scheme == "http" and check.title == "Plain"
 
 
+def test_website_timeout_is_logged_not_crashed() -> None:
+    """The site never answers in time (https and http): not live, the timeout is in the error, no exception."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    check = asyncio.run(run_website(FakeSite(handler)))
+    assert not check.website_live and check.status_code is None
+    assert check.error == "website: https failed (ReadTimeout); http failed (ReadTimeout)"
+
+
+def test_slow_website_is_cut_off_by_our_own_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even if the HTTP client never times out by itself, our asyncio.timeout stops a slow site."""
+    monkeypatch.setattr(enrich_module, "WEBSITE_TIMEOUT_SECONDS", 0.05)
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200)
+
+    async def run() -> Any:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slow)) as client:
+            return await check_website("acme.io", client)
+
+    check = asyncio.run(run())
+    assert not check.website_live
+    assert check.error == "website: https failed (TimeoutError); http failed (TimeoutError)"
+    assert check.ms < 2000  # gave up quickly instead of waiting 5 s twice
+
+
 def test_https_404_means_live_without_http_fallback() -> None:
     site = FakeSite(lambda r: httpx.Response(404, html="not found"))
     check = asyncio.run(run_website(site))
