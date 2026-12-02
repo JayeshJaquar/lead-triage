@@ -61,7 +61,7 @@ A whole CSV batch can be run from the command line:
 
 ```bash
 BATCH=$(curl -s -F "file=@leads.csv;type=text/csv" https://lead-triage-nu.vercel.app/api/batches | python3 -c 'import json,sys; print(json.load(sys.stdin)["batch_id"])')
-until curl -s https://lead-triage-nu.vercel.app/api/batches/$BATCH | grep -q '"status":"DONE"'; do
+until curl -s https://lead-triage-nu.vercel.app/api/batches/$BATCH | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["status"] != "DONE")'; do
   curl -s -o /dev/null -X POST https://lead-triage-nu.vercel.app/api/batches/$BATCH/tick; sleep 2
 done
 curl -s https://lead-triage-nu.vercel.app/api/batches/$BATCH
@@ -124,7 +124,7 @@ tests/                      pytest suites + attack.sh
 
 ## Known limitations
 
-- **Gemini's free tier is the bottleneck.** In two live 50-row runs, 3 and 9 leads hit rate limits or "503 high demand" and fell back to
+- **Gemini's free tier is the bottleneck.** In three live 50-row runs, 9, 3 and 6 leads hit rate limits or "503 high demand" and fell back to
   `NEEDS_REVIEW` with the reason in the trace. Nothing is dropped, but those leads need a human. Lower `BATCH_CONCURRENCY` or add a
   Groq key (a second free quota) to reduce this.
 - **An injected email that really appears in the text can't be caught by the guard.** The domain checks and routing still keep such
